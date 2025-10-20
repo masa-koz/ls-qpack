@@ -1,7 +1,12 @@
 #ifndef LSXPACK_HEADER_H_v208
 #define LSXPACK_HEADER_H_v208
 
+#ifndef _KERNEL_MODE
 #include <assert.h>
+#else
+#include <quic_platform.h>
+#define assert CXPLAT_DBG_ASSERT
+#endif
 #include <stdint.h>
 #include <string.h>
 

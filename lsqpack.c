@@ -29,16 +29,30 @@ SOFTWARE.
 #define LS_QPACK_USE_LARGE_TABLES 1
 #endif
 
+#define ENOBUFS         119
+#ifndef _KERNEL_MODE
 #include <assert.h>
 #include <errno.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#else
+#include <quic_platform.h>
+#define LSQPACK_POOL_GENERIC                   'KCAP' // PACK - Generic LSQPACK
+#define assert CXPLAT_DBG_ASSERT
+// Define fabsf for Windows kernel mode since math.h is not available
+static inline float fabsf(float x) {
+    union { float f; unsigned int i; } u = { x };
+    u.i &= 0x7FFFFFFF;  // Clear sign bit
+    return u.f;
+}
+#endif
 #include <sys/queue.h>
+#ifndef _KERNEL_MODE
 #include <sys/types.h>
 #include <inttypes.h>
-
+#endif
 
 #if defined(__linux__)
 #include <endian.h>
@@ -57,7 +71,6 @@ SOFTWARE.
 #define __LITTLE_ENDIAN LITTLE_ENDIAN
 #define __BYTE_ORDER BYTE_ORDER
 
-#elif WIN32
 #endif
 
 #include "lsqpack.h"
@@ -227,6 +240,7 @@ static const struct static_table_entry static_table[] =
 #ifdef LSQPACK_ENC_LOGGER_HEADER
 #include LSQPACK_ENC_LOGGER_HEADER
 #else
+#ifndef _KERNEL_MODE
 #define E_LOG(prefix, ...) do {                                         \
     if (enc->qpe_logger_ctx) {                                          \
         fprintf(enc->qpe_logger_ctx, prefix);                           \
@@ -238,6 +252,13 @@ static const struct static_table_entry static_table[] =
 #define E_INFO(...)  E_LOG("qenc: info: ", __VA_ARGS__)
 #define E_WARN(...)  E_LOG("qenc: warn: ", __VA_ARGS__)
 #define E_ERROR(...) E_LOG("qenc: error: ", __VA_ARGS__)
+#else
+#define E_LOG(prefix, ...)
+#define E_DEBUG(...)
+#define E_INFO(...)
+#define E_WARN(...)
+#define E_ERROR(...)
+#endif
 #endif
 
 /* Entries in the encoder's dynamic table are hashed 1) by name and 2) by
@@ -265,7 +286,7 @@ struct lsqpack_enc_table_entry
     unsigned                        ete_name_hash;
     unsigned                        ete_name_len;
     unsigned                        ete_val_len;
-    char                            ete_buf[0];
+    char                            ete_buf[1];
 };
 
 #define ETE_NAME(ete) ((ete)->ete_buf)
@@ -346,7 +367,11 @@ enc_alloc_hinfo (struct lsqpack_enc *enc)
                 && enc->qpe_hinfo_arrs_count * sizeof(*hiarr)
                                             >= enc->qpe_cur_max_capacity)
             return NULL;
+#ifndef _KERNEL_MODE
         hiarr = malloc(sizeof(*hiarr));
+#else
+        hiarr = CXPLAT_ALLOC_NONPAGED(sizeof(*hiarr), LSQPACK_POOL_GENERIC);
+#endif
         if (!hiarr)
             return NULL;
         hiarr->hia_slots = 0;
@@ -416,11 +441,17 @@ qenc_hist_update_size (struct lsqpack_enc *enc, unsigned new_size)
         return;
     }
 
+#ifndef _KERNEL_MODE
     els = malloc(sizeof(els[0]) * (new_size + 1));
+#else
+    els = CXPLAT_ALLOC_NONPAGED(sizeof(els[0]) * (new_size + 1), LSQPACK_POOL_GENERIC);
+#endif
     if (!els)
         return;
 
+#ifndef _KERNEL_MODE
     E_DEBUG("history size change from %u to %u", enc->qpe_hist_nels, new_size);
+#endif
 
     if (enc->qpe_hist_wrapped)
     {
@@ -437,7 +468,12 @@ qenc_hist_update_size (struct lsqpack_enc *enc, unsigned new_size)
     enc->qpe_hist_nels = new_size;
     enc->qpe_hist_idx = j % new_size;
     enc->qpe_hist_wrapped = enc->qpe_hist_idx == 0;
+#ifndef _KERNEL_MODE
     free(enc->qpe_hist_els);
+#else
+    if (enc->qpe_hist_els)
+        CXPLAT_FREE(enc->qpe_hist_els, LSQPACK_POOL_GENERIC);
+#endif
     enc->qpe_hist_els = els;
 }
 
@@ -492,7 +528,9 @@ lsqpack_enc_preinit (struct lsqpack_enc *enc, void *logger_ctx)
     TAILQ_INIT(&enc->qpe_all_hinfos);
     TAILQ_INIT(&enc->qpe_risked_hinfos);
     enc->qpe_logger_ctx        = logger_ctx;
+#ifndef _KERNEL_MODE
     E_DEBUG("preinitialized");
+#endif
 };
 
 
@@ -509,7 +547,9 @@ lsqpack_enc_init (struct lsqpack_enc *enc, void *logger_ctx,
 
     if (dyn_table_size > max_table_size)
     {
+#ifndef _KERNEL_MODE
         errno = EINVAL;
+#endif
         return -1;
     }
 
@@ -520,7 +560,9 @@ lsqpack_enc_init (struct lsqpack_enc *enc, void *logger_ctx,
     {
         if (!(tsu_buf && tsu_buf_sz && *tsu_buf_sz))
         {
+#ifndef _KERNEL_MODE
             errno = EINVAL;
+#endif
             return -1;
         }
         p = tsu_buf;
@@ -528,7 +570,9 @@ lsqpack_enc_init (struct lsqpack_enc *enc, void *logger_ctx,
         p = lsqpack_enc_int(p, tsu_buf + *tsu_buf_sz, dyn_table_size, 5);
         if (p <= tsu_buf)
         {
+#ifndef _KERNEL_MODE
             errno = ENOBUFS;
+#endif
             return -1;
         }
         E_DEBUG("generated TSU=%u instruction %zd byte%.*s in size",
@@ -545,7 +589,11 @@ lsqpack_enc_init (struct lsqpack_enc *enc, void *logger_ctx,
             dyn_table_size / DYNAMIC_ENTRY_OVERHEAD / 3,
             GUESS_N_HEADER_FIELDS
         );
+#ifndef _KERNEL_MODE
         enc->qpe_hist_els = malloc(sizeof(enc->qpe_hist_els[0]) * (enc->qpe_hist_nels + 1));
+#else
+        enc->qpe_hist_els = CXPLAT_ALLOC_NONPAGED(sizeof(enc->qpe_hist_els[0]) * (enc->qpe_hist_nels + 1), LSQPACK_POOL_GENERIC);
+#endif
         if (!enc->qpe_hist_els)
             return -1;
     }
@@ -558,10 +606,19 @@ lsqpack_enc_init (struct lsqpack_enc *enc, void *logger_ctx,
     if (max_table_size / DYNAMIC_ENTRY_OVERHEAD)
     {
         nbits = 2;
+#ifndef _KERNEL_MODE
         buckets = malloc(sizeof(buckets[0]) * N_BUCKETS(nbits));
+#else
+        buckets = CXPLAT_ALLOC_NONPAGED(sizeof(buckets[0]) * N_BUCKETS(nbits), LSQPACK_POOL_GENERIC);
+#endif
         if (!buckets)
         {
+#ifndef _KERNEL_MODE
             free(enc->qpe_hist_els);
+#else
+            if (enc->qpe_hist_els)
+                CXPLAT_FREE(enc->qpe_hist_els, LSQPACK_POOL_GENERIC);
+#endif
             return -1;
         }
 
@@ -605,17 +662,32 @@ lsqpack_enc_cleanup (struct lsqpack_enc *enc)
     for (entry = STAILQ_FIRST(&enc->qpe_all_entries); entry; entry = next)
     {
         next = STAILQ_NEXT(entry, ete_next_all);
+#ifndef _KERNEL_MODE
         free(entry);
+#else
+        CXPLAT_FREE(entry, LSQPACK_POOL_GENERIC);
+#endif
     }
 
     for (hiarr = STAILQ_FIRST(&enc->qpe_hinfo_arrs); hiarr; hiarr = next_hiarr)
     {
         next_hiarr = STAILQ_NEXT(hiarr, hia_next);
+#ifndef _KERNEL_MODE
         free(hiarr);
+#else
+        CXPLAT_FREE(hiarr, LSQPACK_POOL_GENERIC);
+#endif
     }
 
+#ifndef _KERNEL_MODE
     free(enc->qpe_buckets);
     free(enc->qpe_hist_els);
+#else
+	if (enc->qpe_buckets)
+        CXPLAT_FREE(enc->qpe_buckets, LSQPACK_POOL_GENERIC);
+	if (enc->qpe_hist_els)
+        CXPLAT_FREE(enc->qpe_hist_els, LSQPACK_POOL_GENERIC);
+#endif
     E_DEBUG("cleaned up");
 }
 
@@ -899,7 +971,12 @@ qenc_drop_oldest_entry (struct lsqpack_enc *enc)
     enc->qpe_dropped += ETE_SIZE(entry);
     enc->qpe_cur_bytes_used -= ETE_SIZE(entry);
     --enc->qpe_nelem;
+#ifndef _KERNEL_MODE
     free(entry);
+#else
+	if (entry)
+       CXPLAT_FREE(entry, LSQPACK_POOL_GENERIC);
+#endif
 }
 
 
@@ -997,8 +1074,12 @@ qenc_grow_tables (struct lsqpack_enc *enc)
     int idx;
 
     old_nbits = enc->qpe_nbits;
+#ifndef _KERNEL_MODE
     new_buckets = malloc(sizeof(enc->qpe_buckets[0])
                                                 * N_BUCKETS(old_nbits + 1));
+#else
+    new_buckets = CXPLAT_ALLOC_NONPAGED(sizeof(enc->qpe_buckets[0]) * N_BUCKETS(old_nbits + 1), LSQPACK_POOL_GENERIC);
+#endif
     if (!new_buckets)
         return -1;
 
@@ -1028,7 +1109,12 @@ qenc_grow_tables (struct lsqpack_enc *enc)
         }
     }
 
+#ifndef _KERNEL_MODE
     free(enc->qpe_buckets);
+#else
+	if (enc->qpe_buckets)
+        CXPLAT_FREE(enc->qpe_buckets, LSQPACK_POOL_GENERIC);
+#endif
     enc->qpe_nbits   = old_nbits + 1;
     enc->qpe_buckets = new_buckets;
     return 0;
@@ -1049,7 +1135,11 @@ lsqpack_enc_push_entry (struct lsqpack_enc *enc, uint32_t name_hash,
         return NULL;
 
     size = sizeof(*entry) + name_len + value_len;
+#ifndef _KERNEL_MODE
     entry = malloc(size);
+#else
+    entry = CXPLAT_ALLOC_NONPAGED(size, LSQPACK_POOL_GENERIC);
+#endif
     if (!entry)
         return NULL;
 
@@ -1227,6 +1317,19 @@ qenc_hinfo_at_risk (const struct lsqpack_enc *enc,
     return hinfo->qhi_max_id > enc->qpe_max_acked_id;
 }
 
+
+#ifdef _KERNEL_MODE
+int
+round(float value)
+{
+    if (value >= 0.0) {
+        return (int)(value + 0.5);
+    }
+    else {
+        return (int)(value - 0.5);
+    }
+}
+#endif
 
 ssize_t
 lsqpack_enc_end_header (struct lsqpack_enc *enc, unsigned char *buf, size_t sz,
@@ -2204,7 +2307,9 @@ lsqpack_enc_set_max_capacity (struct lsqpack_enc *enc, unsigned capacity,
 
     if (capacity > enc->qpe_real_max_capacity)
     {
+#ifndef _KERNEL_MODE
         errno = EINVAL;
+#endif
         return -1;
     }
 
@@ -2217,7 +2322,9 @@ lsqpack_enc_set_max_capacity (struct lsqpack_enc *enc, unsigned capacity,
 
     if (!(tsu_buf && tsu_buf_sz))
     {
+#ifndef _KERNEL_MODE
         errno = EINVAL;
+#endif
         return -1;
     }
     p = tsu_buf;
@@ -2225,7 +2332,9 @@ lsqpack_enc_set_max_capacity (struct lsqpack_enc *enc, unsigned capacity,
     p = lsqpack_enc_int(p, tsu_buf + *tsu_buf_sz, capacity, 5);
     if (p <= tsu_buf)
     {
+#ifndef _KERNEL_MODE
         errno = ENOBUFS;
+#endif
         return -1;
     }
     *tsu_buf_sz = p - tsu_buf;
@@ -2543,6 +2652,7 @@ lsqpack_enc_ratio (const struct lsqpack_enc *enc)
 #ifdef LSQPACK_DEC_LOGGER_HEADER
 #include LSQPACK_DEC_LOGGER_HEADER
 #else
+#ifndef _KERNEL_MODE
 #define D_LOG(prefix, ...) do {                                     \
     if (dec->qpd_logger_ctx) {                                          \
         fprintf(dec->qpd_logger_ctx, prefix);                           \
@@ -2554,6 +2664,13 @@ lsqpack_enc_ratio (const struct lsqpack_enc *enc)
 #define D_INFO(...)  D_LOG("qdec: info: ", __VA_ARGS__)
 #define D_WARN(...)  D_LOG("qdec: warn: ", __VA_ARGS__)
 #define D_ERROR(...) D_LOG("qdec: error: ", __VA_ARGS__)
+#else
+#define D_LOG(prefix, ...)
+#define D_DEBUG(...)
+#define D_INFO(...)
+#define D_WARN(...)
+#define D_ERROR(...)
+#endif
 #endif
 
 
@@ -2571,7 +2688,7 @@ struct lsqpack_dec_table_entry
         DTEF_NAMEVAL_HASH   = 1 << 1,
         DTEF_NAME_IDX       = 1 << 2,
     }           dte_flags;
-    char        dte_buf[0];     /* Contains both name and value */
+    char        dte_buf[1];     /* Contains both name and value */
 };
 
 #define DTE_NAME(dte) ((dte)->dte_buf)
@@ -2663,7 +2780,12 @@ ringbuf_iter_first (struct ringbuf_iter *iter,
 static void
 ringbuf_cleanup (struct lsqpack_ringbuf *rbuf)
 {
+#ifndef _KERNEL_MODE
     free(rbuf->rb_els);
+#else
+    if (rbuf->rb_els)
+        CXPLAT_FREE(rbuf->rb_els, LSQPACK_POOL_GENERIC);
+#endif
     memset(rbuf, 0, sizeof(*rbuf));
 }
 
@@ -2705,7 +2827,11 @@ ringbuf_add (struct lsqpack_ringbuf *rbuf, void *el)
 
     if (rbuf->rb_nalloc)
     {
+#ifndef _KERNEL_MODE
         els = malloc(rbuf->rb_nalloc * 2 * sizeof(rbuf->rb_els[0]));
+#else
+        els = CXPLAT_ALLOC_NONPAGED(rbuf->rb_nalloc * 2 * sizeof(rbuf->rb_els[0]), LSQPACK_POOL_GENERIC);
+#endif
         if (els)
         {
             if (rbuf->rb_head >= rbuf->rb_tail)
@@ -2727,7 +2853,12 @@ ringbuf_add (struct lsqpack_ringbuf *rbuf, void *el)
                 rbuf->rb_tail += rbuf->rb_nalloc;
 
             }
+#ifndef _KERNEL_MODE
             free(rbuf->rb_els);
+#else
+			if (rbuf->rb_els)
+                CXPLAT_FREE(rbuf->rb_els, LSQPACK_POOL_GENERIC);
+#endif
             rbuf->rb_els = els;
             rbuf->rb_nalloc *= 2;
             goto insert;
@@ -2737,7 +2868,11 @@ ringbuf_add (struct lsqpack_ringbuf *rbuf, void *el)
     else
     {
         /* First time */
+#ifndef _KERNEL_MODE
         rbuf->rb_els = malloc(4 * sizeof(rbuf->rb_els[0]));
+#else
+        rbuf->rb_els = CXPLAT_ALLOC_NONPAGED(4 * sizeof(rbuf->rb_els[0]), LSQPACK_POOL_GENERIC);
+#endif
         if (rbuf->rb_els)
         {
             rbuf->rb_nalloc = 4;
@@ -2806,7 +2941,12 @@ qdec_decref_entry (struct lsqpack_dec_table_entry *entry)
 {
     --entry->dte_refcnt;
     if (0 == entry->dte_refcnt)
+#ifndef _KERNEL_MODE
         free(entry);
+#else
+        if (entry)
+            CXPLAT_FREE(entry, LSQPACK_POOL_GENERIC);
+#endif
 }
 
 
@@ -2956,20 +3096,32 @@ lsqpack_dec_cleanup (struct lsqpack_dec *dec)
                                                     read_ctx = next_read_ctx)
     {
         next_read_ctx = TAILQ_NEXT(read_ctx, hbrc_next_all);
+#ifndef _KERNEL_MODE
         free(read_ctx);
+#else
+        CXPLAT_FREE(read_ctx, LSQPACK_POOL_GENERIC);
+#endif
     }
 
     if (dec->qpd_enc_state.resume >= DEI_WINR_READ_NAME_IDX
             && dec->qpd_enc_state.resume <= DEI_WINR_READ_VALUE_HUFFMAN)
     {
         if (dec->qpd_enc_state.ctx_u.with_namref.entry)
+#ifndef _KERNEL_MODE
             free(dec->qpd_enc_state.ctx_u.with_namref.entry);
+#else
+            CXPLAT_FREE(dec->qpd_enc_state.ctx_u.with_namref.entry, LSQPACK_POOL_GENERIC);
+#endif
     }
     else if (dec->qpd_enc_state.resume >= DEI_WONR_READ_NAME_LEN
             && dec->qpd_enc_state.resume <= DEI_WONR_READ_VALUE_PLAIN)
     {
         if (dec->qpd_enc_state.ctx_u.wo_namref.entry)
+#ifndef _KERNEL_MODE
             free(dec->qpd_enc_state.ctx_u.wo_namref.entry);
+#else
+            CXPLAT_FREE(dec->qpd_enc_state.ctx_u.wo_namref.entry, LSQPACK_POOL_GENERIC);
+#endif
     }
 
     while (!ringbuf_empty(&dec->qpd_dyn_table))
@@ -4106,7 +4258,12 @@ destroy_header_block_read_ctx (struct lsqpack_dec *dec,
         TAILQ_REMOVE(&dec->qpd_blocked_headers[id], read_ctx, hbrc_next_blocked);
         --dec->qpd_n_blocked;
     }
+#ifndef _KERNEL_MODE
     free(read_ctx);
+#else
+    if (read_ctx)
+        CXPLAT_FREE(read_ctx, LSQPACK_POOL_GENERIC);
+#endif
 }
 
 
@@ -4189,15 +4346,22 @@ qdec_maybe_update_largest_known (struct lsqpack_dec *dec, lsqpack_abs_id_t id)
 
 
 static enum lsqpack_read_header_status
-qdec_header_process (struct lsqpack_dec *dec,
-            struct header_block_read_ctx *read_ctx,
-            const unsigned char **buf, size_t bufsz,
-            unsigned char *dec_buf, size_t *dec_buf_sz)
+qdec_header_process(struct lsqpack_dec* dec,
+    struct header_block_read_ctx* read_ctx,
+    const unsigned char** buf, size_t bufsz,
+    unsigned char* dec_buf, size_t* dec_buf_sz)
 {
-    struct header_block_read_ctx *read_ctx_copy;
+    struct header_block_read_ctx* read_ctx_copy;
     enum lsqpack_read_header_status st;
 
-    read_ctx->hbrc_buf = (struct hbrc_buf) { *buf, bufsz, 0, };
+#ifndef _KERNEL_MODE
+    read_ctx->hbrc_buf = (struct hbrc_buf){ *buf, bufsz, 0, };
+#else
+    read_ctx->hbrc_buf.buf = *buf;
+    read_ctx->hbrc_buf.sz = bufsz;
+    read_ctx->hbrc_buf.off = 0;
+#endif
+
     st = qdec_read_header(dec, read_ctx);
     switch (st)
     {
@@ -4235,7 +4399,11 @@ qdec_header_process (struct lsqpack_dec *dec,
     case LQRHS_BLOCKED:
         if (!(read_ctx->hbrc_flags & HBRC_ON_LIST))
         {
+#ifndef _KERNEL_MODE
             read_ctx_copy = malloc(sizeof(*read_ctx_copy));
+#else
+            read_ctx_copy = CXPLAT_ALLOC_NONPAGED(sizeof(*read_ctx_copy), LSQPACK_POOL_GENERIC);
+#endif
             if (!read_ctx_copy)
             {
                 st = LQRHS_ERROR;
@@ -4555,6 +4723,9 @@ lsqpack_dec_enc_in (struct lsqpack_dec *dec, const unsigned char *buf,
     struct huff_decode_retval hdr;
     unsigned prefix_bits = ~0u;
     size_t size;
+#ifdef _KERNEL_MODE
+    size_t oldsize;
+#endif
     int r;
 
     D_DEBUG("got %zu bytes of encoder stream", buf_sz);
@@ -4662,8 +4833,12 @@ lsqpack_dec_enc_in (struct lsqpack_dec *dec, const unsigned char *buf,
                     WINR.alloced_val_len = WINR.val_len + WINR.val_len / 2;
                 else
                     WINR.alloced_val_len = WINR.val_len;
+#ifndef _KERNEL_MODE
                 WINR.entry = malloc(sizeof(*WINR.entry) + WINR.name_len
                                                     + WINR.alloced_val_len);
+#else
+                WINR.entry = CXPLAT_ALLOC_NONPAGED(sizeof(*WINR.entry) + WINR.name_len + WINR.alloced_val_len, LSQPACK_POOL_GENERIC);
+#endif
                 if (!WINR.entry)
                     return -1;
                 if (WINR.is_static)
@@ -4735,11 +4910,20 @@ lsqpack_dec_enc_in (struct lsqpack_dec *dec, const unsigned char *buf,
                 WINR.val_off += hdr.n_dst;
                 break;
             case HUFF_DEC_END_DST:
+#ifndef _KERNEL_MODE
                 WINR.alloced_val_len *= 2;
                 entry = realloc(WINR.entry, sizeof(*WINR.entry)
                                         + WINR.name_len + WINR.alloced_val_len);
+#else
+                oldsize = WINR.alloced_val_len + WINR.name_len;
+                WINR.alloced_val_len *= 2;
+                entry = CXPLAT_ALLOC_NONPAGED(sizeof(*WINR.entry) + WINR.name_len + WINR.alloced_val_len, LSQPACK_POOL_GENERIC);
+#endif
                 if (!entry)
                     return -1;
+#ifdef _KERNEL_MODE
+                memcpy(entry, WINR.entry, oldsize);
+#endif
                 WINR.entry = entry;
                 buf += hdr.n_src;
                 WINR.nread += hdr.n_src;
@@ -4792,7 +4976,11 @@ lsqpack_dec_enc_in (struct lsqpack_dec *dec, const unsigned char *buf,
                     return -1;
                 WONR.alloced_len = WONR.str_len ? WONR.str_len + WONR.str_len / 2 : 16;
                 size = sizeof(*new_entry) + WONR.alloced_len;
+#ifndef _KERNEL_MODE
                 WONR.entry = malloc(size);
+#else
+                WONR.entry = CXPLAT_ALLOC_NONPAGED(size, LSQPACK_POOL_GENERIC);
+#endif
                 if (!WONR.entry)
                     return -1;
                 WONR.entry->dte_flags = 0;
@@ -4830,11 +5018,21 @@ lsqpack_dec_enc_in (struct lsqpack_dec *dec, const unsigned char *buf,
                 WONR.str_off += hdr.n_dst;
                 break;
             case HUFF_DEC_END_DST:
+#ifndef _KERNEL_MODE
                 WONR.alloced_len *= 2;
                 entry = realloc(WONR.entry, sizeof(*WONR.entry)
                                                         + WONR.alloced_len);
+#else
+                oldsize = sizeof(*WONR.entry) + WONR.alloced_len;
+                WONR.alloced_len *= 2;
+                entry = CXPLAT_ALLOC_NONPAGED(sizeof(*WONR.entry) + WONR.alloced_len, LSQPACK_POOL_GENERIC);
+#endif
                 if (!entry)
                     return -1;
+#ifdef _KERNEL_MODE
+                memcpy(entry, WONR.entry, oldsize);
+                CXPLAT_FREE(WONR.entry, LSQPACK_POOL_GENERIC);
+#endif
                 WONR.entry = entry;
                 buf += hdr.n_src;
                 WONR.nread += hdr.n_src;
@@ -4922,12 +5120,23 @@ lsqpack_dec_enc_in (struct lsqpack_dec *dec, const unsigned char *buf,
                 break;
             case HUFF_DEC_END_DST:
                 assert(WONR.alloced_len);
+#ifndef _KERNEL_MODE
                 WONR.alloced_len *= 2;
                 entry = realloc(WONR.entry, sizeof(*WONR.entry)
                                                         + WONR.alloced_len);
+#else
+                oldsize = WONR.alloced_len;
+                WONR.alloced_len *= 2;
+                entry = CXPLAT_ALLOC_NONPAGED(sizeof(*WONR.entry) + WONR.alloced_len, LSQPACK_POOL_GENERIC);
+#endif
                 if (!entry)
                     return -1;
+#ifdef _KERNEL_MODE
+                memcpy(entry, WONR.entry, oldsize);
+                CXPLAT_FREE(WONR.entry, LSQPACK_POOL_GENERIC);
+#endif
                 WONR.entry = entry;
+
                 buf += hdr.n_src;
                 WONR.nread += hdr.n_src;
                 WONR.str_off += hdr.n_dst;
@@ -4939,13 +5148,21 @@ lsqpack_dec_enc_in (struct lsqpack_dec *dec, const unsigned char *buf,
         case DEI_WONR_READ_VALUE_PLAIN:
             if (WONR.alloced_len < WONR.entry->dte_name_len + WONR.str_len)
             {
+#ifndef _KERNEL_MODE
                 WONR.alloced_len = WONR.entry->dte_name_len + WONR.str_len;
                 entry = realloc(WONR.entry, sizeof(*WONR.entry)
                                                         + WONR.alloced_len);
-                if (entry)
-                    WONR.entry = entry;
-                else
+#else
+                oldsize = WONR.alloced_len;
+                WONR.alloced_len = WONR.entry->dte_name_len + WONR.str_len;
+                entry = CXPLAT_ALLOC_NONPAGED(sizeof(*WONR.entry) + WONR.alloced_len, LSQPACK_POOL_GENERIC);
+#endif
+                if (!entry)
                     return -1;
+#ifdef _KERNEL_MODE
+                memcpy(entry, WONR.entry, oldsize);
+#endif
+                WONR.entry = entry;                    
             }
             size = MIN((unsigned) (end - buf), WONR.str_len - WONR.str_off);
             memcpy(DTE_VALUE(WONR.entry) + WONR.str_off, buf, size);
@@ -4979,7 +5196,11 @@ lsqpack_dec_enc_in (struct lsqpack_dec *dec, const unsigned char *buf,
                     return -1;
                 size = sizeof(*new_entry) + entry->dte_name_len
                                                         + entry->dte_val_len;
+#ifndef _KERNEL_MODE
                 new_entry = malloc(size);
+#else
+                new_entry = CXPLAT_ALLOC_NONPAGED(size, LSQPACK_POOL_GENERIC);
+#endif
                 if (!new_entry)
                     return -1;
                 memcpy(new_entry, entry, size);
@@ -5030,6 +5251,7 @@ lsqpack_dec_enc_in (struct lsqpack_dec *dec, const unsigned char *buf,
 }
 
 
+#ifndef _KERNEL_MODE
 void
 lsqpack_dec_print_table (const struct lsqpack_dec *dec, FILE *out)
 {
@@ -5051,6 +5273,7 @@ lsqpack_dec_print_table (const struct lsqpack_dec *dec, FILE *out)
     }
     fprintf(out, "\n");
 }
+#endif
 
 
 const struct lsqpack_dec_err *

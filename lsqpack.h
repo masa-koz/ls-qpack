@@ -30,8 +30,10 @@ SOFTWARE.
 #define LSQPACK_H 1
 
 #include <limits.h>
+#ifndef _KERNEL_MODE
 #include <stdint.h>
 #include <stdio.h>
+#endif
 
 #if defined(_MSC_VER)
 #include <BaseTsd.h>
@@ -486,12 +488,13 @@ lsqpack_dec_ratio (const struct lsqpack_dec *);
 void
 lsqpack_dec_cleanup (struct lsqpack_dec *);
 
+#ifndef _KERNEL_MODE
 /**
  * Print human-readable decoder table.
  */
 void
 lsqpack_dec_print_table (const struct lsqpack_dec *, FILE *out);
-
+#endif
 
 struct lsqpack_dec_err
 {

@@ -83,9 +83,16 @@ You can contact the author at :
 #include "xxhash.h"
 // Modify the local functions below should you wish to use some other memory routines
 // for malloc(), free()
+#ifndef _KERNEL_MODE
 #include <stdlib.h>
 static void *XXH_malloc(size_t s) { return malloc(s); }
 static void  XXH_free(void *p)  { free(p); }
+#else
+#include <quic_platform.h>
+#define XXH_POOL_GENERIC                   'HSAH' // HASH - Generic XXH
+static void* XXH_malloc(size_t s) { return CXPLAT_ALLOC_NONPAGED(s, XXH_POOL_GENERIC); }
+static void  XXH_free(void* p) { CXPLAT_FREE(p, XXH_POOL_GENERIC); }
+#endif
 // for memcpy()
 #include <string.h>
 static void *XXH_memcpy(void *dest, const void *src, size_t size)
